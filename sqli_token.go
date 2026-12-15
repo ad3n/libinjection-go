@@ -8,9 +8,10 @@ const (
 )
 
 type sqliToken struct {
-	val string
-	pos int
-	len int
+	val    string
+	merged [tokenSize - 1]byte
+	pos    int
+	len    int
 
 	category byte
 	strOpen  byte
@@ -66,6 +67,31 @@ func (t *sqliToken) assign(tokenType byte, pos, length int, value string) {
 	t.val = value[:last]
 }
 
+func (t *sqliToken) reset() {
+	t.val = ""
+	t.pos = 0
+	t.len = 0
+	t.category = 0
+	t.strOpen = 0
+	t.strClose = 0
+}
+
+func (t *sqliToken) text() string {
+	if len(t.val) != 0 || t.len == 0 {
+		return t.val[:t.len]
+	}
+
+	return string(t.merged[:t.len])
+}
+
+func (t *sqliToken) copyText(dst []byte) int {
+	if len(t.val) != 0 {
+		return copy(dst, t.val[:t.len])
+	}
+
+	return copy(dst, t.merged[:t.len])
+}
+
 //nolint:gocyclo // complexity 9, reduction tracked in #122
 func (t *sqliToken) isUnaryOp() bool {
 	if t.category != sqliTokenTypeOperator {
@@ -74,11 +100,11 @@ func (t *sqliToken) isUnaryOp() bool {
 
 	switch t.len {
 	case 1:
-		return t.val[0] == '+' || t.val[0] == '-' || t.val[0] == '!' || t.val[0] == '~'
+		return t.text()[0] == '+' || t.text()[0] == '-' || t.text()[0] == '!' || t.text()[0] == '~'
 	case 2:
-		return t.val[0] == '!' && t.val[1] == '!'
+		return t.text()[0] == '!' && t.text()[1] == '!'
 	case 3:
-		return toUpperCmp("NOT", t.val[:3])
+		return toUpperCmp("NOT", t.text()[:3])
 	default:
 		return false
 	}
@@ -86,5 +112,5 @@ func (t *sqliToken) isUnaryOp() bool {
 
 func (t *sqliToken) isArithmeticOp() bool {
 	return t.category == sqliTokenTypeOperator && t.len == 1 &&
-		(t.val[0] == '*' || t.val[0] == '/' || t.val[0] == '+' || t.val[0] == '-' || t.val[0] == '%')
+		(t.text()[0] == '*' || t.text()[0] == '/' || t.text()[0] == '+' || t.text()[0] == '-' || t.text()[0] == '%')
 }

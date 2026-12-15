@@ -190,32 +190,43 @@ func parseString(s *sqliState) int {
 }
 
 func parseWord(s *sqliState) int {
-	length := strLenCSpn(s.input[s.pos:], s.length-s.pos, &wordRejectTable)
-	s.current.assign(sqliTokenTypeBareWord, s.pos, length, s.input[s.pos:])
+	input := s.input[s.pos:]
+	limit := min(len(input), tokenSize-1)
+	length := 0
+	for length < limit {
+		ch := input[length]
+		if wordRejectTable[ch] {
+			break
+		}
 
-	for i := 0; i < s.current.len; i++ {
-		delimiter := s.current.val[i]
-		if delimiter == '.' || delimiter == '`' {
-			ch := searchKeyword(s.current.val[:i])
-			if ch != sqliTokenTypeNone && ch != sqliTokenTypeBareWord {
-				*s.current = sqliToken{}
-
-				s.current.assign(ch, s.pos, i, s.input[s.pos:])
-				return s.pos + i
+		if ch == '.' || ch == '`' {
+			category := searchKeyword(input[:length])
+			if category != sqliTokenTypeNone && category != sqliTokenTypeBareWord {
+				s.current.reset()
+				s.current.assign(category, s.pos, length, input)
+				return s.pos + length
 			}
 		}
+
+		length++
 	}
 
-	if length < tokenSize {
-		ch := searchKeyword(s.current.val[:length])
-		if ch == byteNull {
-			ch = sqliTokenTypeBareWord
-		}
-
-		s.current.category = ch
+	if length == limit {
+		length += strLenCSpn(input[length:], len(input)-length, &wordRejectTable)
 	}
 
+	s.current.assign(wordCategory(input[:length]), s.pos, length, input)
 	return s.pos + length
+}
+
+func wordCategory(word string) byte {
+	if len(word) < tokenSize {
+		if category := searchKeyword(word); category != byteNull {
+			return category
+		}
+	}
+
+	return sqliTokenTypeBareWord
 }
 
 func parseVar(s *sqliState) int {

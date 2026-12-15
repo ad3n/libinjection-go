@@ -34,7 +34,7 @@ func printTokenString(t *sqliToken) string {
 		out += string(t.strOpen)
 	}
 
-	out += string(t.val[:t.len])
+	out += t.text()
 	if t.strClose != 0 {
 		out += string(t.strClose)
 	}
@@ -64,7 +64,7 @@ func printToken(input string, t *sqliToken) string {
 
 		out += printTokenString(t)
 	default:
-		out += string(t.val[:t.len])
+		out += t.text()
 	}
 
 	return strings.TrimRight(out, "\n\r")
@@ -387,4 +387,34 @@ func TestNotWhitelistDirectState(t *testing.T) {
 			t.Error("expected notWhitelist to return false for non-SQLi pattern")
 		}
 	})
+}
+
+func TestSQLiStateAllocs(t *testing.T) {
+	var state sqliState
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{name: "clean", input: "hello world"},
+		{name: "fingerprint", input: "1 UNION SELECT 1,2--", want: "1UE1c"},
+		{name: "compound token", input: "select value from records group\tby value", want: "EnknB"},
+		{name: "unicode keyword", input: "ſelect value from records"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got string
+			allocs := testing.AllocsPerRun(100, func() {
+				got = state.check(tt.input)
+			})
+			if got != tt.want {
+				t.Fatalf("fingerprint = %q, want %q", got, tt.want)
+			}
+
+			if allocs != 0 {
+				t.Fatalf("allocations per call = %v, want 0", allocs)
+			}
+		})
+	}
 }

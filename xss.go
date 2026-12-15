@@ -93,7 +93,8 @@ func handleTagComment(tokenStart string, tokenLen int) bool {
 func IsXSS(input string) bool {
 	h5 := h5StatePool.Get().(*h5State)
 	defer func() {
-		*h5 = h5State{}
+		h5.s = ""
+		h5.tokenStart = ""
 
 		h5StatePool.Put(h5)
 	}()

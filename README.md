@@ -47,14 +47,12 @@ with an explicit state receiver, so transitions do not allocate bound method
 values. `IsXSS` borrows one state for its ordered parse contexts and clears all
 input/token references before returning it to the pool.
 
-SQLi fingerprints remain in a fixed byte array during detection. A positive
-result returns an independent string, preserving the existing `(bool, string)`
-API and allowing callers to keep fingerprints after subsequent calls. ASCII
-keyword lookups use a fixed-size stack buffer. Unicode keys retain the original
-Unicode uppercasing behavior. Successful compound-token merges reuse the source
-text when it already matches the merged token. Other successful merges allocate
-a string for the normalized text. No `unsafe`, CGO, new dependency, or public API is
-introduced.
+SQLi fingerprints remain in a fixed byte array during detection. Positive results
+return immutable strings from the fingerprint table, preserving the public
+`(bool, string)` API and allowing callers to retain the result across pool reuse.
+Keyword lookups use fixed-size stack buffers for both ASCII and Unicode
+uppercasing. Compound tokens use storage owned by the pooled SQLi state, which
+preserves the original token text without a heap allocation.
 
 The module requires Go 1.26.0 or newer. Syntax uses integer range and benchmarks
 use `b.Loop`; Go 1.26's modernizer has been applied. The public API and detection
@@ -88,13 +86,9 @@ statistically significant timing change; no latency improvement is claimed for
 those cases. [Raw measurements and benchstat comparison](benchmarks/2026-10-08-go126/benchstat.txt)
 include every individual case, including unchanged allocation counts.
 
-Zero-allocation results describe warm-pool calls on the measured inputs. A cold
-pool or a pool cleared by GC allocates. SQLi positives generally allocate the
-returned fingerprint string, and successful compound-token merges can allocate.
-Unicode fallback and caller-created inputs can also allocate. These changes do
-not promise zero allocation for every input or workload. Cached state objects
-remain subject to the existing `sync.Pool` lifecycle; no unbounded interning cache
-is introduced.
+Zero-allocation results describe warm-pool calls. The parser may allocate a state
+on first use or after Go clears the pool during garbage collection. The
+fingerprint table has a fixed size derived from the built-in SQLi rules.
 
 Reproduce the measurements with the same fixture on both versions:
 

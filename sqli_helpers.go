@@ -2,7 +2,22 @@ package libinjection
 
 import (
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
+
+var asciiUpper = func() [128]byte {
+	var upper [128]byte
+	for i := range upper {
+		upper[i] = byte(i)
+	}
+
+	for ch := byte('a'); ch <= 'z'; ch++ {
+		upper[ch] = ch - ('a' - 'A')
+	}
+
+	return upper
+}()
 
 func flag2Delimiter(flag int) byte {
 	switch {
@@ -95,16 +110,22 @@ func searchKeyword(key string) byte {
 	var upper [tokenSize]byte
 	for i := range len(key) {
 		c := key[i]
-		if c >= 0x80 {
-			return sqlKeywords[strings.ToUpper(key)]
+		if c >= utf8.RuneSelf {
+			return searchUnicodeKeyword(key)
 		}
 
-		if c >= 'a' && c <= 'z' {
-			c -= 'a' - 'A'
-		}
-
-		upper[i] = c
+		upper[i] = asciiUpper[c]
 	}
 
 	return sqlKeywords[string(upper[:len(key)])]
+}
+
+func searchUnicodeKeyword(key string) byte {
+	var buffer [tokenSize * utf8.UTFMax]byte
+	upper := buffer[:0]
+	for _, ch := range key {
+		upper = utf8.AppendRune(upper, unicode.ToUpper(ch))
+	}
+
+	return sqlKeywords[string(upper)]
 }

@@ -5,14 +5,17 @@ import (
 	"sync"
 )
 
-var sqliStatePool = sync.Pool{New: func() any { return new(sqliState) }}
+var (
+	sqliStatePool    = sync.Pool{New: func() any { return new(sqliState) }}
+	sqliFingerprints = buildSQLiFingerprints()
+)
 
 type sqliState struct {
 	current *sqliToken
 
 	input string
 
-	tokenVec [8]sqliToken
+	tokenVec [maxTokens + 1]sqliToken
 
 	length int
 
@@ -97,27 +100,19 @@ func (s *sqliState) merge(tokenA, tokenB *sqliToken) bool {
 	}
 
 	var buf [tokenSize]byte
-	length := copy(buf[:], tokenA.val[:tokenA.len])
+	length := tokenA.copyText(buf[:])
 	buf[length] = ' '
 	length++
-	length += copy(buf[length:], tokenB.val[:tokenB.len])
+	length += tokenB.copyText(buf[length:])
 	ch := searchKeyword(string(buf[:length]))
 	if ch == byteNull {
 		return false
 	}
 
-	length = min(length, tokenSize-1)
 	tokenA.category = ch
-	tokenA.len = length
-	if length <= s.length-tokenA.pos {
-		original := s.input[tokenA.pos : tokenA.pos+length]
-		if original == string(buf[:length]) {
-			tokenA.val = original
-			return true
-		}
-	}
-
-	tokenA.val = string(buf[:length])
+	tokenA.len = min(length, tokenSize-1)
+	tokenA.val = ""
+	copy(tokenA.merged[:], buf[:tokenA.len])
 	return true
 }
 
@@ -234,31 +229,31 @@ func (s *sqliState) fold() int {
 			continue
 		case s.tokenVec[left].category == sqliTokenTypeSemiColon &&
 			s.tokenVec[left+1].category == sqliTokenTypeFunction &&
-			(s.tokenVec[left+1].val[0] == 'I' || s.tokenVec[left+1].val[0] == 'i') &&
-			(s.tokenVec[left+1].val[1] == 'F' || s.tokenVec[left+1].val[1] == 'f'):
+			(s.tokenVec[left+1].text()[0] == 'I' || s.tokenVec[left+1].text()[0] == 'i') &&
+			(s.tokenVec[left+1].text()[1] == 'F' || s.tokenVec[left+1].text()[1] == 'f'):
 			s.tokenVec[left+1].category = sqliTokenTypeTSQL
 
 			continue
 		case (s.tokenVec[left].category == sqliTokenTypeBareWord || s.tokenVec[left].category == sqliTokenTypeVariable) &&
 			s.tokenVec[left+1].category == sqliTokenTypeLeftParenthesis &&
-			(toUpperCmp("USER_ID", s.tokenVec[left].val[:s.tokenVec[left].len]) ||
-				toUpperCmp("USER_NAME", s.tokenVec[left].val[:s.tokenVec[left].len]) ||
+			(toUpperCmp("USER_ID", s.tokenVec[left].text()) ||
+				toUpperCmp("USER_NAME", s.tokenVec[left].text()) ||
 
-				toUpperCmp("DATABASE", s.tokenVec[left].val[:s.tokenVec[left].len]) ||
-				toUpperCmp("PASSWORD", s.tokenVec[left].val[:s.tokenVec[left].len]) ||
-				toUpperCmp("USER", s.tokenVec[left].val[:s.tokenVec[left].len]) ||
+				toUpperCmp("DATABASE", s.tokenVec[left].text()) ||
+				toUpperCmp("PASSWORD", s.tokenVec[left].text()) ||
+				toUpperCmp("USER", s.tokenVec[left].text()) ||
 
-				toUpperCmp("CURRENT_USER", s.tokenVec[left].val[:s.tokenVec[left].len]) ||
-				toUpperCmp("CURRENT_DATE", s.tokenVec[left].val[:s.tokenVec[left].len]) ||
-				toUpperCmp("CURRENT_TIME", s.tokenVec[left].val[:s.tokenVec[left].len]) ||
-				toUpperCmp("CURRENT_TIMESTAMP", s.tokenVec[left].val[:s.tokenVec[left].len]) ||
-				toUpperCmp("LOCALTIME", s.tokenVec[left].val[:s.tokenVec[left].len]) ||
-				toUpperCmp("LOCALTIMESTAMP", s.tokenVec[left].val[:s.tokenVec[left].len])):
+				toUpperCmp("CURRENT_USER", s.tokenVec[left].text()) ||
+				toUpperCmp("CURRENT_DATE", s.tokenVec[left].text()) ||
+				toUpperCmp("CURRENT_TIME", s.tokenVec[left].text()) ||
+				toUpperCmp("CURRENT_TIMESTAMP", s.tokenVec[left].text()) ||
+				toUpperCmp("LOCALTIME", s.tokenVec[left].text()) ||
+				toUpperCmp("LOCALTIMESTAMP", s.tokenVec[left].text())):
 			s.tokenVec[left].category = sqliTokenTypeFunction
 			continue
 		case s.tokenVec[left].category == sqliTokenTypeKeyword &&
-			(toUpperCmp("IN", s.tokenVec[left].val[:s.tokenVec[left].len]) ||
-				toUpperCmp("NOT IN", s.tokenVec[left].val[:s.tokenVec[left].len])):
+			(toUpperCmp("IN", s.tokenVec[left].text()) ||
+				toUpperCmp("NOT IN", s.tokenVec[left].text())):
 			switch {
 			case s.tokenVec[left+1].category == sqliTokenTypeLeftParenthesis:
 				s.tokenVec[left].category = sqliTokenTypeOperator
@@ -268,8 +263,8 @@ func (s *sqliState) fold() int {
 
 			continue
 		case s.tokenVec[left].category == sqliTokenTypeOperator &&
-			(toUpperCmp("LIKE", s.tokenVec[left].val[:s.tokenVec[left].len]) ||
-				toUpperCmp("NOT LIKE", s.tokenVec[left].val[:s.tokenVec[left].len])):
+			(toUpperCmp("LIKE", s.tokenVec[left].text()) ||
+				toUpperCmp("NOT LIKE", s.tokenVec[left].text())):
 			if s.tokenVec[left+1].category == sqliTokenTypeLeftParenthesis && !isOperandBefore(s, left) {
 				s.tokenVec[left].category = sqliTokenTypeFunction
 			}
@@ -286,7 +281,7 @@ func (s *sqliState) fold() int {
 			left = 0
 			continue
 		case s.tokenVec[left].category == sqliTokenTypeCollate && s.tokenVec[left+1].category == sqliTokenTypeBareWord:
-			if strings.IndexByte(s.tokenVec[left+1].val[:s.tokenVec[left+1].len], '_') != -1 {
+			if strings.IndexByte(s.tokenVec[left+1].text(), '_') != -1 {
 				s.tokenVec[left+1].category = sqliTokenTypeSQLType
 				left = 0
 			}
@@ -385,7 +380,7 @@ func (s *sqliState) fold() int {
 			s.tokenVec[left].category == sqliTokenTypeVariable ||
 			s.tokenVec[left].category == sqliTokenTypeString) &&
 			s.tokenVec[left+1].category == sqliTokenTypeOperator &&
-			s.tokenVec[left+1].val[:s.tokenVec[left+1].len] == "::" &&
+			s.tokenVec[left+1].text() == "::" &&
 			s.tokenVec[left+2].category == sqliTokenTypeSQLType:
 			pos -= 2
 			left = 0
@@ -457,7 +452,7 @@ func (s *sqliState) fold() int {
 		case s.tokenVec[left].category == sqliTokenTypeFunction &&
 			s.tokenVec[left+1].category == sqliTokenTypeLeftParenthesis &&
 			s.tokenVec[left+2].category != sqliTokenTypeRightParenthesis:
-			if toUpperCmp("USER", s.tokenVec[left].val[:s.tokenVec[left].len]) {
+			if toUpperCmp("USER", s.tokenVec[left].text()) {
 				s.tokenVec[left].category = sqliTokenTypeBareWord
 			}
 		}
@@ -482,7 +477,7 @@ func (s *sqliState) tokenize() bool {
 		return false
 	}
 
-	*s.current = sqliToken{}
+	s.current.reset()
 
 	if s.pos == 0 && (s.flags&(sqliFlagQuoteSingle|sqliFlagQuoteDouble)) != 0 {
 		s.pos = s.current.parseStringCore(s.input, s.length, 0, 0, flag2Delimiter(s.flags))
@@ -504,30 +499,56 @@ func (s *sqliState) tokenize() bool {
 	return false
 }
 
-func (s *sqliState) blacklist() bool {
-	length := s.fingerprintLen
-	if length < 1 {
-		return false
+func buildSQLiFingerprints() map[string]string {
+	fingerprints := make(map[string]string)
+	tokenCase := [256]byte{
+		'C': sqliTokenTypeComment,
+		'K': sqliTokenTypeKeyword,
+		'N': sqliTokenTypeBareWord,
+		'O': sqliTokenTypeOperator,
+		'S': sqliTokenTypeString,
+		'V': sqliTokenTypeVariable,
 	}
 
-	var buf [maxTokens + 1]byte
-	buf[0] = '0'
-	upper := buf[1 : length+1]
-	for i := range length {
-		ch := s.fingerprint[i]
-		if ch >= 'a' && ch <= 'z' {
-			ch -= 0x20
+	for key, category := range sqlKeywords {
+		if category != sqliTokenTypeFingerprint || len(key) < 2 || len(key) > maxTokens+1 || key[0] != '0' {
+			continue
 		}
 
-		upper[i] = ch
+		var fingerprint [maxTokens]byte
+		for i := range len(key) - 1 {
+			ch := key[i+1]
+			if lower := tokenCase[ch]; lower != 0 {
+				ch = lower
+			}
+
+			fingerprint[i] = ch
+		}
+
+		addSQLiFingerprint(fingerprints, fingerprint[:len(key)-1], 0)
 	}
 
-	fp := buf[:length+1]
-	if val, ok := sqlKeywords[string(fp)]; ok {
-		return val == sqliTokenTypeFingerprint
-	}
+	return fingerprints
+}
 
-	return false
+func addSQLiFingerprint(fingerprints map[string]string, fp []byte, start int) {
+	text := string(fp)
+	fingerprints[text] = text
+
+	for i := start; i < len(fp); i++ {
+		ch := fp[i]
+		switch ch {
+		case sqliTokenTypeTSQL:
+			fp[i] = sqliTokenTypeSQLType
+		case sqliTokenTypeFingerprint:
+			fp[i] = sqliTokenTypeFunction
+		default:
+			continue
+		}
+
+		addSQLiFingerprint(fingerprints, fp, i+1)
+		fp[i] = ch
+	}
 }
 
 //nolint:gocyclo // complexity 34, reduction tracked in #127
@@ -546,19 +567,19 @@ func (s *sqliState) notWhitelist() bool {
 			return s.statsTokens != 2
 		}
 
-		if s.tokenVec[1].val[0] == '#' {
+		if s.tokenVec[1].text()[0] == '#' {
 			return false
 		}
 
 		if s.tokenVec[0].category == sqliTokenTypeBareWord &&
 			s.tokenVec[1].category == sqliTokenTypeComment &&
-			s.tokenVec[1].val[0] != '/' {
+			s.tokenVec[1].text()[0] != '/' {
 			return false
 		}
 
 		if s.tokenVec[0].category == sqliTokenTypeNumber &&
 			s.tokenVec[1].category == sqliTokenTypeComment &&
-			s.tokenVec[1].val[0] == '/' {
+			s.tokenVec[1].text()[0] == '/' {
 			return true
 		}
 
@@ -584,7 +605,7 @@ func (s *sqliState) notWhitelist() bool {
 			return false
 		}
 
-		if s.tokenVec[1].len > 2 && s.tokenVec[1].val[0] == '-' {
+		if s.tokenVec[1].len > 2 && s.tokenVec[1].text()[0] == '-' {
 			return false
 		}
 
@@ -604,7 +625,7 @@ func (s *sqliState) notWhitelist() bool {
 			}
 		}
 
-		if s.tokenVec[1].category == sqliTokenTypeKeyword && (s.tokenVec[1].len < 5 || !toUpperCmp("INTO", s.tokenVec[1].val[:4])) {
+		if s.tokenVec[1].category == sqliTokenTypeKeyword && (s.tokenVec[1].len < 5 || !toUpperCmp("INTO", s.tokenVec[1].text()[:4])) {
 			return false
 		}
 	}
@@ -612,47 +633,52 @@ func (s *sqliState) notWhitelist() bool {
 	return true
 }
 
-func (s *sqliState) checkFingerprint() bool {
-	return s.blacklist() && s.notWhitelist()
+func (s *sqliState) checkFingerprint() string {
+	fingerprint := sqliFingerprints[string(s.fingerprint[:s.fingerprintLen])]
+	if fingerprint == "" || !s.notWhitelist() {
+		return ""
+	}
+
+	return fingerprint
 }
 
 //nolint:gocyclo // complexity 11, reduction tracked in #122
-func (s *sqliState) check(input string) bool {
+func (s *sqliState) check(input string) string {
 	s.input = input
 	s.computeFingerprint(sqliFlagQuoteNone | sqliFlagSQLAnsi)
-	if s.checkFingerprint() {
-		return true
+	if fingerprint := s.checkFingerprint(); fingerprint != "" {
+		return fingerprint
 	}
 
 	if s.needsMySQL {
 		s.computeFingerprint(sqliFlagQuoteNone | sqliFlagSQLMysql)
-		if s.checkFingerprint() {
-			return true
+		if fingerprint := s.checkFingerprint(); fingerprint != "" {
+			return fingerprint
 		}
 	}
 
 	if strings.IndexByte(s.input, byteSingle) != -1 {
 		s.computeFingerprint(sqliFlagQuoteSingle | sqliFlagSQLAnsi)
-		if s.checkFingerprint() {
-			return true
+		if fingerprint := s.checkFingerprint(); fingerprint != "" {
+			return fingerprint
 		}
 
 		if s.needsMySQL {
 			s.computeFingerprint(sqliFlagQuoteSingle | sqliFlagSQLMysql)
-			if s.checkFingerprint() {
-				return true
+			if fingerprint := s.checkFingerprint(); fingerprint != "" {
+				return fingerprint
 			}
 		}
 	}
 
 	if strings.IndexByte(s.input, byteDouble) != -1 {
 		s.computeFingerprint(sqliFlagQuoteDouble | sqliFlagSQLMysql)
-		if s.checkFingerprint() {
-			return true
+		if fingerprint := s.checkFingerprint(); fingerprint != "" {
+			return fingerprint
 		}
 	}
 
-	return false
+	return ""
 }
 
 func IsSQLi(input string) (bool, string) {
@@ -662,13 +688,16 @@ func IsSQLi(input string) (bool, string) {
 
 	state := sqliStatePool.Get().(*sqliState)
 	defer func() {
-		*state = sqliState{}
+		state.input = ""
+		for i := range state.tokenVec {
+			state.tokenVec[i].val = ""
+		}
 
 		sqliStatePool.Put(state)
 	}()
 
-	if state.check(input) {
-		return true, string(state.fingerprint[:state.fingerprintLen])
+	if fingerprint := state.check(input); fingerprint != "" {
+		return true, fingerprint
 	}
 
 	return false, ""
