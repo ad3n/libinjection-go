@@ -7,6 +7,14 @@ import (
 
 const maxNormalizedTokenLen = 64
 
+var urlStrippedEntities = []struct {
+	name string
+	val  int
+}{
+	{"&Tab;", '\t'},
+	{"&NewLine;", '\n'},
+}
+
 func isH5White(ch byte) bool {
 	return ch == '\n' || ch == '\t' || ch == '\v' || ch == '\f' || ch == '\r' || ch == ' '
 }
@@ -116,6 +124,16 @@ func isBlackAttr(s string) int {
 	return attributeTypeNone
 }
 
+func decodeStrippedEntity(s string) (int, int) {
+	for _, e := range urlStrippedEntities {
+		if strings.HasPrefix(s, e.name) {
+			return e.val, len(e.name)
+		}
+	}
+
+	return 0, 0
+}
+
 //nolint:gocyclo // complexity 21, reduction tracked in #125
 func htmlDecodeByteAt(s string) (int, int) {
 	length := len(s)
@@ -130,6 +148,10 @@ func htmlDecodeByteAt(s string) (int, int) {
 	}
 
 	if s[1] != '#' || len(s) < 3 {
+		if ch, consumed := decodeStrippedEntity(s); consumed > 0 {
+			return ch, consumed
+		}
+
 		return '&', 1
 	}
 
@@ -208,6 +230,10 @@ func htmlEncodeStartsWith(a, b string) bool {
 	)
 
 	for length > 0 {
+		if ai >= len(a) {
+			return true
+		}
+
 		cb, consumed := htmlDecodeByteAt(b[pos:])
 		pos += consumed
 		length -= consumed
@@ -218,21 +244,19 @@ func htmlEncodeStartsWith(a, b string) bool {
 
 		first = false
 
-		if cb == 0 || cb == 10 {
+		if cb == 0 || cb == 9 || cb == 10 || cb == 13 {
 			continue
+		}
+
+		if cb > 255 {
+			return false
 		}
 
 		if cb >= 'a' && cb <= 'z' {
 			cb -= 0x20
 		}
 
-		ch := byte(cb & 0xFF)
-
-		if ai >= len(a) {
-			return true
-		}
-
-		if ch != a[ai] {
+		if byte(cb&0xFF) != a[ai] {
 			return false
 		}
 
